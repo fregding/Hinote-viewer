@@ -9,15 +9,18 @@
 
 **预览笔记**
 
-1. 双击 `预览笔记.bat`（需要 Python 3），浏览器会打开查看器；
-2. 把 `.hinote` 拖进页面，或直接把 `.hinote` 拖到 `预览笔记.bat` 上。
+1. 双击 `preview.bat`（需要 Python 3），浏览器会打开查看器；
+2. 把 `.hinote` 拖进页面，或直接把 `.hinote` 拖到 `preview.bat` 上。
 
-也可以直接打开 `index.html` 再拖入文件，但 `file://` 下浏览器禁止读取本地路径，所以「双击文件即打开」这条要走 `预览笔记.bat`。
+也可以直接打开 `index.html` 再拖入文件，但 `file://` 下浏览器禁止读取本地路径，所以「双击文件即打开」这条要走 `preview.bat`。
 
 **导出 PDF**（可选）
 
 1. 首次使用执行一次：`pip install -r pdf/requirements.txt`；
-2. 把 `.hinote` 或整个文件夹拖到 `导出PDF.bat` 上（双击则弹出文件选择和选项窗口）。
+2. 把 `.hinote` 或整个文件夹拖到 `export-pdf.bat` 上，生成 PDF 就在原文件旁边；
+3. 双击 `export-pdf.bat`（不带文件）则弹出文件选择和选项窗口。
+
+> 批处理文件名保持纯英文，是因为 cmd 在中文文件名 + 代码页切换时容易解析失败。
 
 命令行等价：
 
@@ -32,8 +35,8 @@ python -m hinote2pdf "我的笔记.hinote" --quality hq
 
 ```
 index.html / hinoter.js / vendor/   网页查看器（离线，无外部依赖）
-serve.py / 预览笔记.bat              本地预览入口（解决 file:// 读取限制）
-导出PDF.bat                          拖放式 PDF 转换入口
+serve.py / preview.bat               本地预览入口（解决 file:// 读取限制）
+export-pdf.bat                       拖放式 PDF 转换入口
 pdf/                                 Python 矢量 PDF 转换器
   hinote2pdf/                         .hinote 解析 + PDF 生成
   overlay.py                          可选：把打字文本/插入图片叠加回 PDF
@@ -44,5 +47,7 @@ pdf/                                 Python 矢量 PDF 转换器
 
 - 预览器的文本排版（字号、左内缩、垂直居中、按框宽折行）已按平板端预览图逐像素校准，
   与设备上的显示基本重合。
+- 笔迹透明度取文件里记录的每印章 alpha：荧光笔是淡黄色透明带，不再是实心色块；
+  马克笔/荧光笔按固定笔宽绘制，不受压感噪声影响。
 - PDF 转换器不处理打字文本和插入图片，需要时用 `pdf/overlay.py` 叠加。
 - 两个部分都是 MIT 许可，许可文件见根目录 `LICENSE` 与 `pdf/LICENSE`。

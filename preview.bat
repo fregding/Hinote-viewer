@@ -1,16 +1,16 @@
 @echo off
-chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
 where python >nul 2>nul
 if errorlevel 1 goto trypy
 python "%~dp0serve.py" %*
-goto done
+goto end
 :trypy
 where py >nul 2>nul
 if errorlevel 1 goto nopy
 py -3 "%~dp0serve.py" %*
-goto done
+goto end
 :nopy
-echo 未找到 Python 3，请先安装后重试；也可以直接打开 index.html 再把 .hinote 拖进页面。
+echo Python 3 not found. Install Python 3, or open index.html and drag the .hinote into the page.
 pause
-:done
+:end

@@ -279,18 +279,18 @@ function parsePencilEngine(bytes, tapes) {
       layer = "0";                            // 旧版无图层信息，全部归默认图层
     }
 
-    let color, opacity;
-    if (colorValue !== 0 && colorValue !== 0xFFFFFFFF) {
-      color = [(colorValue >> 16) & 0xFF, (colorValue >> 8) & 0xFF, colorValue & 0xFF];
-      opacity = 1.0;
-    } else if (comps.every(c => Number.isFinite(c) && 0 <= c && c <= 1) && comps.some(c => c > 0)) {
-      // 荧光笔 type5 在所有版本里都是 BGR
+    // 笔迹透明度取存储的每印章 alpha（c3）：荧光笔/马克笔靠它变淡，
+    // 不能按笔型写死 1.0，否则荧光笔会变成实心色块。
+    const stampAlpha = Number.isFinite(softness) && softness > 0 && softness <= 1 ? softness : 1.0;
+    const compsValid = comps.every(c => Number.isFinite(c) && 0 <= c && c <= 1) && comps.some(c => c > 0);
+    let color, opacity = stampAlpha;
+    if (compsValid) {
+      // 浮点分量按 B,G,R 存放（与设备端及官方 PDF 转换器一致），翻转后才是 RGB
       const ordered = (penType === 5 || !rgbOrder) ? [...comps].reverse() : comps;
       color = ordered.map(c => Math.round(c * 255));
-      if (penType === 5) opacity = (Number.isFinite(softness) && softness > 0 && softness <= 1) ? softness : 0.35;
-      else if (penType === 3 && Number.isFinite(softness) && softness > 0 && softness <= 1) opacity = softness;
-      else opacity = 1.0;
-    } else { color = [0, 0, 0]; opacity = 1.0; }
+    } else if (colorValue !== 0 && colorValue !== 0xFFFFFFFF) {
+      color = [(colorValue >> 16) & 0xFF, (colorValue >> 8) & 0xFF, colorValue & 0xFF];
+    } else { color = [0, 0, 0]; }
     strokes.push({ points, pressures, baseWidth, color, opacity, penType, layer });
   }
   return strokes;
@@ -298,9 +298,9 @@ function parsePencilEngine(bytes, tapes) {
 
 /* ---------- 笔画轮廓（分段圆角胶囊，避免急转弯自交） ---------- */
 function strokeWidth(stroke, p) {
-  // 荧光笔（type 5）是标记笔宽度，旧版 hinote 记录的压感值是噪声/极小，
-  // 直接以 baseWidth 作为固定宽度渲染，避免早期文件的高亮条过细。
-  if (stroke.penType === 5) return Math.max(0.1, stroke.baseWidth * 0.8);
+  // 马克笔（4）/荧光笔（5）是固定宽度的平头笔，宽度只由 baseWidth 决定；
+  // 早期文件里高亮笔的压感值是噪声，用压感会把高亮条画得极细。
+  if (stroke.penType === 4 || stroke.penType === 5) return Math.max(0.1, stroke.baseWidth * 0.8);
   return Math.max(0.1, p * stroke.baseWidth * 0.8);
 }
 
