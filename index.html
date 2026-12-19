@@ -997,7 +997,7 @@ function collectTextHits(pages, query) {
     };
     (page.pdfText || []).forEach(run => add(run.text, { run }));
     let line = 0;
-    for (const block of page.texts) for (const item of block.lines) add(item.text, { line: line++ });
+    for (const block of page.texts) for (const item of block.lines) add(item.runs.map(run => run.text).join(""), { line: line++ });
   });
   return hits;
 }
@@ -1012,7 +1012,7 @@ function paintSearchHits(i) {
   const layer = document.createElement("div");
   layer.className = "search-layer";
   layer.setAttribute("aria-hidden", "true");
-  const lines = page.texts.flatMap(block => block.lines.map((item, index) => ({ block, item, index })));
+  const lines = page.texts.flatMap(block => block.lines.map((line, li) => ({ block, line, li })));
   searchMeasure ||= document.createElement("canvas").getContext("2d");
   for (const hit of hits) {
     let x, y, width, height, angle = 0;
@@ -1025,17 +1025,19 @@ function paintSearchHits(i) {
       height = run.height * 1.18;
       angle = run.angle;
     } else {
-      const line = lines[hit.line];
-      if (!line || !searchMeasure) continue;
-      const { block, item, index } = line;
-      searchMeasure.font = item.fs + "px " + NOTE_FONT;
-      const before = searchMeasure.measureText(item.text.slice(0, hit.start)).width;
-      const after = searchMeasure.measureText(item.text.slice(0, hit.end)).width;
-      const metrics = searchMeasure.measureText(item.text.slice(hit.start, hit.end));
-      const ascent = metrics.fontBoundingBoxAscent ?? item.fs * .85;
-      const descent = metrics.fontBoundingBoxDescent ?? item.fs * .2;
-      x = block.x + (index === 0 ? 0 : block.width * .02) + before;
-      y = block.y + item.fs * (1 + 1.2 * index) - ascent;
+      const entry = lines[hit.line];
+      if (!entry || !searchMeasure) continue;
+      const { block, line, li } = entry;
+      const text = line.runs.map(run => run.text).join("");
+      const fs = Math.max(...line.runs.map(run => run.fs));
+      searchMeasure.font = fs + "px " + NOTE_FONT;
+      const before = searchMeasure.measureText(text.slice(0, hit.start)).width;
+      const after = searchMeasure.measureText(text.slice(0, hit.end)).width;
+      const metrics = searchMeasure.measureText(text.slice(hit.start, hit.end));
+      const ascent = metrics.fontBoundingBoxAscent ?? fs * .85;
+      const descent = metrics.fontBoundingBoxDescent ?? fs * .2;
+      x = block.x + before;
+      y = block.baselines[li] - ascent;
       width = Math.max(1, after - before); height = ascent + descent;
     }
     const rect = document.createElement("div");
@@ -1485,6 +1487,17 @@ async function runExport(settings) {
     $("btnExport").focus({ preventScroll: true });
   }
 }
+// ?file=地址：由 serve.py / 预览笔记.bat 启动时自动打开指定 .hinote
+(function openFromQuery() {
+  const params = new URLSearchParams(location.search);
+  const target = params.get("file");
+  if (!target) return;
+  const name = params.get("name") || decodeURIComponent(target.split(/[\\/]/).pop()) || "note.hinote";
+  fetch(target)
+    .then(r => { if (!r.ok) throw new Error(r.status + " " + r.statusText); return r.blob(); })
+    .then(blob => processFile(new File([blob], name)))
+    .catch(err => notice(t("parseFailed", { error: err.message })));
+})();
 </script>
 </body>
 </html>

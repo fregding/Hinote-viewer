@@ -630,32 +630,147 @@ function pageColor(v) {
   return [(c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF];
 }
 
+/* 文本块排版：复刻设备端预览的摆放规则。
+ * .hinote 里文本只有「归一化框 + scale」，设备渲染时：
+ *   字号 = hw_font_size * scale * srcDpi / 24（预览像素），
+ *   水平方向按 scale 缩放后左右各留一个固定内缩，
+ *   整个文本块在框内垂直居中，超宽时按字符折行。
+ * 本工程用页面单位（宽 1000）绘制，设备预览宽 675px，故 1 预览px = width/675 单位。 */
+const PREVIEW_WIDTH = 675;      // 设备预览图宽度（675x1080）
+const TEXT_PX_ADV = 16.6;       // 预览px / (hw_font_size * scale)，按样张标定
+const TEXT_INSET_PX = 22;       // scale=1 时文本帧左右内缩（预览px）
+const TEXT_LINE_RATIO = 1.35;   // 行距 / 字号
+const TEXT_ASCENT = 0.88;       // 上升部 / 字号
+const TEXT_DESCENT = 0.22;      // 下降部 / 字号
+const TEXT_DEFAULT_HW = 0.85;   // 缺省 hw_font size
+
+let measureCtx;
+function measureTextWidth(text, font) {
+  try {
+    if (measureCtx === undefined) {
+      const surface = typeof document !== "undefined" ? document.createElement("canvas") : null;
+      measureCtx = surface ? surface.getContext("2d") : null;
+    }
+    if (!measureCtx) return 0;
+    measureCtx.font = font;
+    return measureCtx.measureText(text).width;
+  } catch (e) { return 0; }
+}
+
+function decodeEntities(text) {
+  return text
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(+d))
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+}
+
+// 把文本元素的 html 拆成「行 -> 文本片段」。编辑器会按格式把一行切成多个
+// <font>/<hw_font> 片段，两种嵌套顺序都会出现，必须逐片段解析，否则只剩第一段。
+function parseTextRuns(html) {
+  const lines = [[]];
+  const re = /<br\s*\/?>|<font[^>]*color\s*=\s*"#?([0-9a-fA-F]{6,8})"[^>]*>|<\/font\s*>|<hw_font[^>]*size\s*=\s*"([^"]+)"[^>]*>|<\/hw_font\s*>|<[^>]*>|([^<]+)/gi;
+  let color = null, size = null, m;
+  while ((m = re.exec(html)) !== null) {
+    if (m[1] !== undefined) { color = m[1]; continue; }
+    if (m[2] !== undefined) { size = parseFloat(m[2]); continue; }
+    if (m[3] !== undefined) {
+      const text = decodeEntities(m[3]);
+      if (text) lines[lines.length - 1].push({ text, color, size });
+      continue;
+    }
+    const tag = m[0].slice(0, 3).toLowerCase();
+    if (tag === "<br") lines.push([]);
+    else if (tag === "</f") color = null;
+    else if (tag === "</h") size = null;
+  }
+  return lines.filter(line => line.length);
+}
+
 function parseTextElement(el, width, height) {
-  const html = el.html || "";
   const scale = el.scale || 1.0;
   let srcDpi = 400;
   try { srcDpi = parseInt(JSON.parse(el.data1 || "{}").sourceDpi) || 400; } catch (e) {}
+  const unitPerPx = width / PREVIEW_WIDTH;
+  const pxPerHw = TEXT_PX_ADV * srcDpi / 400;
+
+  // 行 -> 带字号/颜色的片段
+  const rawLines = [];
+  for (const runs of parseTextRuns(el.html || "")) {
+    const styled = [];
+    for (const run of runs) {
+      const col = run.color || "ff000000";
+      const a = col.length >= 8 ? parseInt(col.slice(0, 2), 16) : 255;
+      if (a < 128) continue;   // 透明文字不显示
+      const hw = Number.isFinite(run.size) ? run.size : TEXT_DEFAULT_HW;
+      const fs = pxPerHw * hw * scale * unitPerPx;
+      if (!(fs >= 1)) continue;
+      styled.push({
+        text: run.text,
+        r: parseInt(col.slice(2, 4), 16) || 0,
+        g: parseInt(col.slice(4, 6), 16) || 0,
+        b: parseInt(col.slice(6, 8), 16) || 0,
+        fs,
+      });
+    }
+    if (styled.length) rawLines.push(styled);
+  }
+  if (!rawLines.length) return null;
+
+  const frameW = (el.width || 1) * width;
+  const frameH = (el.height || 1) * height;
+  const inset = TEXT_INSET_PX * scale * unitPerPx;
+  const maxW = frameW * scale - 2 * inset;
+
+  // 超宽按字符折行，保留每段自己的字号与颜色
   const lines = [];
-  for (const lineHtml of html.split("<br>")) {
-    const m = /<font color\s*=\s*"#([0-9a-fA-F]+)">.*?<hw_font size\s*=\s*"([^"]+)">([\s\S]*?)<\/hw_font>/.exec(lineHtml);
-    if (!m) continue;
-    const col = m[1], size = parseFloat(m[2]);
-    const text = m[3].replace(/<[^>]+>/g, "").replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(+d));
-    const a = col.length >= 8 ? parseInt(col.slice(0, 2), 16) : 255;
-    if (a < 128) continue;
-    const r = col.length >= 6 ? parseInt(col.slice(2, 4), 16) : 0;
-    const g = col.length >= 6 ? parseInt(col.slice(4, 6), 16) : 0;
-    const b = col.length >= 6 ? parseInt(col.slice(6, 8), 16) : 0;
-    const fontPx = size * scale * srcDpi / 24;
-    lines.push({ text, r, g, b, fs: fontPx });
+  for (const runs of rawLines) {
+    let line = { runs: [], width: 0 };
+    const flush = () => { if (line.runs.length) lines.push(line); line = { runs: [], width: 0 }; };
+    for (const run of runs) {
+      const font = `${run.fs}px ${NOTE_FONT}`;
+      for (const ch of run.text) {
+        const w = measureTextWidth(ch, font);
+        if (maxW > 0 && line.width + w > maxW && line.runs.length) flush();
+        const prev = line.runs[line.runs.length - 1];
+        if (prev && prev.r === run.r && prev.g === run.g && prev.b === run.b && prev.fs === run.fs) prev.text += ch;
+        else line.runs.push({ text: ch, r: run.r, g: run.g, b: run.b, fs: run.fs });
+        line.width += w;
+      }
+    }
+    flush();
   }
   if (!lines.length) return null;
+
+  // 行内每段的水平起点
+  const placed = lines.map(line => {
+    const runs = [];
+    let dx = 0;
+    for (const run of line.runs) {
+      runs.push({ ...run, dx });
+      dx += measureTextWidth(run.text, `${run.fs}px ${NOTE_FONT}`);
+    }
+    return { runs, width: dx };
+  });
+  const lineFs = placed.map(line => Math.max(...line.runs.map(run => run.fs)));
+
+  // 文本块整体在框内垂直居中，行距按字号比例
+  let blockH = TEXT_ASCENT * lineFs[0] + TEXT_DESCENT * lineFs[lineFs.length - 1];
+  for (let i = 1; i < lineFs.length; i++) blockH += TEXT_LINE_RATIO * lineFs[i];
+  const top = (el.positionY || 0) * height + frameH / 2 - blockH / 2;
+  const baselines = [];
+  let cursor = top + TEXT_ASCENT * lineFs[0];
+  for (let i = 0; i < lineFs.length; i++) {
+    if (i) cursor += TEXT_LINE_RATIO * lineFs[i];
+    baselines.push(cursor);
+  }
+
   return {
-    lines,
-    x: Math.max(0, (el.positionX || 0) * width),
-    y: Math.max(0, (el.positionY || 0) * height),
-    width: (el.width || 1) * width,
-    height: (el.height || 1) * height,
+    lines: placed,
+    x: (el.positionX || 0) * width + frameW * (1 - scale) / 2 + inset,
+    y: baselines[0],
+    top, baselines, blockH,
+    width: frameW,
+    height: frameH,
   };
 }
 
@@ -1058,12 +1173,10 @@ function svgDocument(title, page, mode = OUTLINE_MODE, pixelWidth = page.width, 
     parts.push(`<image href="data:${im.mime};base64,${b64}" x="${fmt(im.x)}" y="${fmt(im.y)}" width="${fmt(im.width)}" height="${fmt(im.height)}"${tf}/>`);
   }
   for (const t of page.texts) {
-    const tspans = t.lines.map((ln, i) => {
-      const by = t.y + ln.fs * (1 + 1.2 * i);
-      const x = i === 0 ? t.x : t.x + t.width * 0.02;
-      const esc = ln.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      return `<tspan x="${fmt(x)}" y="${fmt(by)}" style="fill:rgb(${ln.r},${ln.g},${ln.b});font-size:${fmt(ln.fs)}px">${esc}</tspan>`;
-    }).join("");
+    const tspans = t.lines.map((line, i) => line.runs.map(run => {
+      const esc = run.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      return `<tspan x="${fmt(t.x + run.dx)}" y="${fmt(t.baselines[i])}" style="fill:rgb(${run.r},${run.g},${run.b});font-size:${fmt(run.fs)}px">${esc}</tspan>`;
+    }).join("")).join("");
     parts.push(`<text xml:space="preserve" font-family="${NOTE_FONT}">${tspans}</text>`);
   }
   const ordered = strokesInPaintOrder(page);
@@ -1160,22 +1273,17 @@ async function imageToRgba(data, mime) {
 // 把文本块栅格为高分辨率 RGBA 图（PDF 中文用）
 function rasterizeTextElement(t) {
   const SCALE = 3;
-  const lines = t.lines;
-  const fs = lines[0].fs;
   const cv = document.createElement("canvas");
-  // 高度：最后一行基线 + 一个字体高度的余量
-  const contentH = fs * (1 + 1.2 * (lines.length - 1)) + fs * 0.55;
   cv.width = Math.max(2, Math.ceil(t.width * SCALE));
-  cv.height = Math.max(2, Math.ceil(contentH * SCALE));
+  cv.height = Math.max(2, Math.ceil(t.blockH * SCALE));
   const ctx = cv.getContext("2d");
-  lines.forEach((ln, i) => {
-    const by = t.y0local ?? (ln.fs * (1 + 1.2 * i));  // 局部坐标基线
-    const baseLocal = ln.fs * (1 + 1.2 * i);
-    const x = (i === 0 ? 0 : t.width * 0.02) * SCALE;
-    ctx.fillStyle = `rgb(${ln.r},${ln.g},${ln.b})`;
-    ctx.font = `${ln.fs * SCALE}px "SimHei","Microsoft YaHei","PingFang SC",sans-serif`;
-    ctx.textBaseline = "alphabetic";
-    ctx.fillText(ln.text, x, baseLocal * SCALE);
+  ctx.textBaseline = "alphabetic";
+  t.lines.forEach((line, i) => {
+    for (const run of line.runs) {
+      ctx.fillStyle = `rgb(${run.r},${run.g},${run.b})`;
+      ctx.font = `${run.fs * SCALE}px ${NOTE_FONT}`;
+      ctx.fillText(run.text, run.dx * SCALE, (t.baselines[i] - t.top) * SCALE);
+    }
   });
   const id = ctx.getImageData(0, 0, cv.width, cv.height);
   const rgb = new Uint8Array(cv.width * cv.height * 3);
@@ -1184,7 +1292,7 @@ function rasterizeTextElement(t) {
     rgb[j * 3] = id.data[i]; rgb[j * 3 + 1] = id.data[i + 1]; rgb[j * 3 + 2] = id.data[i + 2];
     alpha[j] = id.data[i + 3];
   }
-  return { width: cv.width, height: cv.height, rgb, alpha, pageW: t.width, pageH: contentH, pageX: t.x, pageY: t.y };
+  return { width: cv.width, height: cv.height, rgb, alpha, pageW: t.width, pageH: t.blockH, pageX: t.x, pageY: t.top };
 }
 
 function gridPdfCommands(spec, width, height) {
@@ -1999,9 +2107,11 @@ async function renderPage(page, { canvas, width = 900, height, outlineMode: mode
     for (const im of page.images) await paintImage(ctx, im, signal);
     for (const text of page.texts) {
       text.lines.forEach((line, i) => {
-        ctx.font = `${line.fs}px ${NOTE_FONT}`;
-        ctx.fillStyle = `rgb(${line.r},${line.g},${line.b})`;
-        ctx.fillText(line.text, text.x + (i ? text.width * .02 : 0), text.y + line.fs * (1 + 1.2 * i));
+        for (const run of line.runs) {
+          ctx.font = `${run.fs}px ${NOTE_FONT}`;
+          ctx.fillStyle = `rgb(${run.r},${run.g},${run.b})`;
+          ctx.fillText(run.text, text.x + run.dx, text.baselines[i]);
+        }
       });
     }
     let deadline = performance.now() + 10;
