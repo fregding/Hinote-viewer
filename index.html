@@ -16,7 +16,7 @@
 </script>
 <script src="./vendor/pdf.min.js"></script>
 <script>if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = "./vendor/pdf.worker.min.js";</script>
-<script src="./hinoter.js?v=20261219c"></script>
+<script src="./hinoter.js?v=20261219d"></script>
 <style>
   :root {
     color-scheme: light;
@@ -172,6 +172,11 @@
   #findStatus { color: var(--muted); font-size: 13px; }
   .reader-body { display: flex; flex: 1; min-height: 0; --rail-default: 150px; --rail-min: 88px; --preview-ease: cubic-bezier(.18, .84, .26, 1); }
   #pageRail { width: clamp(var(--rail-min), var(--rail-width, var(--rail-default)), min(360px, 47vw)); flex: none; overflow: auto; overscroll-behavior: contain; padding: 10px; background: var(--card); animation: rail-in .25s var(--preview-ease); }
+  #outlineRail { width: clamp(140px, 210px, 34vw); flex: none; overflow: auto; overscroll-behavior: contain; padding: 8px; background: var(--card); border-right: 1px solid var(--line); animation: rail-in .25s var(--preview-ease); }
+  .outline-link { display: block; width: 100%; padding: 5px 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink); font: inherit; font-size: 13px; line-height: 1.45; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+  .outline-link:hover { background: var(--bg); color: var(--accent); }
+  .outline-link[aria-current=true] { background: var(--accent-soft); color: var(--accent); border-color: var(--focus); font-weight: 600; }
+  .outline-link.no-page { color: var(--muted); cursor: default; }
   #railResize { position: relative; z-index: 1; flex: 0 0 1px; background: var(--line); cursor: col-resize; touch-action: none; }
   #railResize::before { content: ""; position: absolute; inset: 0 -6px; touch-action: none; }
   #railResize:is(:hover, :focus-visible), .dragging-rail #railResize { background: var(--accent); }
@@ -301,6 +306,7 @@
   <span id="metaText" hidden></span>
   <div id="toolbar" role="group" aria-label="阅读工具" data-i18n-aria-label="readingTools" hidden>
     <button class="btn2" id="btnPages" type="button" aria-controls="pageRail" aria-expanded="false" data-i18n="thumbnails">缩略图</button>
+    <button class="btn2" id="btnOutline" type="button" aria-controls="outlineRail" aria-expanded="false" data-i18n="outline" hidden>大纲</button>
     <div class="controls page-controls">
       <button class="btn2" id="prevPage" type="button" data-i18n="previousPage">上一页</button>
       <form id="pageForm" novalidate><input class="field" id="pageInput" type="text" inputmode="numeric" aria-label="跳转页码" data-i18n-aria-label="goToPage" autocomplete="off" value="1"><span id="pageTotal"></span></form>
@@ -346,6 +352,7 @@
       <span id="findStatus" role="status"></span>
     </form>
     <div class="reader-body">
+      <nav id="outlineRail" aria-label="大纲" data-i18n-aria-label="outline" hidden></nav>
       <nav id="pageRail" aria-label="页列表" data-i18n-aria-label="pageList" hidden></nav>
       <div id="railResize" role="separator" aria-label="调整缩略图栏宽度" data-i18n-aria-label="resizeRail" aria-orientation="vertical" aria-controls="pageRail" tabindex="0" hidden></div>
       <div id="readerScroll" tabindex="0" role="region" aria-label="笔记页面" data-i18n-aria-label="notePages"><div id="grid"></div></div>
@@ -409,6 +416,7 @@ const viewerMessages = {
   title: ["华为笔记 · hinote 矢量查看器","Hinoter | Note Viewer"],
   readingTools: ["阅读工具","Reading tools"],
   thumbnails: ["缩略图","Thumbnails"],
+  outline: ["大纲","Outline"],
   previousPage: ["上一页","Previous page"],
   nextPage: ["下一页","Next page"],
   goToPage: ["跳转页码","Go to page"],
@@ -551,6 +559,7 @@ if (systemTheme.addEventListener) {
 }
 
 let PAGES = [], ARCHIVE_NAME = "note", OUTLINE_MODE = "compact";
+let OUTLINE = [], outlineLinks = [];
 let readingPage = 0, papers = [], pageLinks = [], thumbs = [], observer, thumbObserver, programScrollTop;
 const pendingThumbs = new Set(), mountedThumbs = new Set();
 const mounted = new Set(), pending = new Set();
@@ -845,6 +854,7 @@ async function processFile(file) {
       if (!Array.isArray(page.tapes)) page.tapes = [];
     }
     NOTE = note;
+    OUTLINE = Array.isArray(note.outline) ? note.outline : [];
     setFindOpen(false, false);
     pending.clear();
     PAGES = pages;
@@ -935,6 +945,7 @@ function renderReader() {
   setReadingPage(0, true);
   resetExportPreview();
   renderLayerMenu();
+  renderOutline();
   mountPage(0);
   observePages();
   observeThumbs();
@@ -953,6 +964,56 @@ function setReadingPage(i, force = false) {
   if (force || document.activeElement !== $("pageInput")) $("pageInput").value = i + 1;
   $("prevPage").disabled = i === 0;
   $("nextPage").disabled = i >= PAGES.length - 1;
+  syncOutlineActive(i);
+}
+
+function renderOutline() {
+  const rail = $("outlineRail");
+  rail.replaceChildren();
+  outlineLinks = [];
+  rail.hidden = true;
+  $("btnOutline").setAttribute("aria-expanded", "false");
+  $("btnOutline").hidden = !OUTLINE.length;
+  if (!OUTLINE.length) return;
+  for (const item of OUTLINE) {
+    const link = document.createElement("button");
+    link.type = "button"; link.className = "outline-link";
+    link.style.paddingInlineStart = 8 + item.level * 14 + "px";
+    link.textContent = item.title;
+    if (item.pageIndex === null) link.classList.add("no-page");
+    else {
+      link.title = t("pageNumber", { page: item.pageIndex + 1 });
+      // 先收起面板再跳转：面板显隐会改变页面宽度，量位置前要让布局先稳定
+      link.onclick = () => { setOutlineOpen(false); jumpToPage(item.pageIndex); };
+    }
+    rail.append(link);
+    outlineLinks.push({ link, pageIndex: item.pageIndex });
+  }
+  syncOutlineActive(readingPage);
+}
+
+// 高亮当前页所在的小节：取最后一条「页码不晚于当前页」的条目
+function syncOutlineActive(i) {
+  let active = -1;
+  for (const [index, item] of outlineLinks.entries()) if (item.pageIndex !== null && item.pageIndex <= i) active = index;
+  for (const [index, item] of outlineLinks.entries()) {
+    if (index === active) item.link.setAttribute("aria-current", "true");
+    else item.link.removeAttribute("aria-current");
+  }
+}
+
+function setOutlineOpen(open) {
+  const rail = $("outlineRail");
+  if (rail.hidden === !open) return;
+  // 面板占据宽度后页面会重新排版，保持当前页顶端不动
+  const paper = papers[readingPage], offset = paper?.getBoundingClientRect().top;
+  rail.hidden = !open;
+  $("btnOutline").setAttribute("aria-expanded", String(open));
+  if (paper && offset !== undefined) {
+    readerScroll.scrollTop += paper.getBoundingClientRect().top - offset;
+    programScrollTop = readerScroll.scrollTop;
+  }
+  if (open) syncOutlineActive(readingPage);
 }
 
 function visiblePageIndex() {
@@ -1302,6 +1363,7 @@ $("btnPages").onclick = () => {
   setReadingPage(readingPage);
   if (rail.hidden) stopThumbs(); else { observeThumbs(); syncRailSize(); }
 };
+$("btnOutline").onclick = () => setOutlineOpen($("outlineRail").hidden);
 const railResize = $("railResize"), pageRail = $("pageRail"), readerBody = $("pageRail").parentElement;
 function railBounds() {
   return [parseFloat(getComputedStyle(readerBody).getPropertyValue("--rail-min")), Math.floor(Math.min(360, innerWidth * .47))];

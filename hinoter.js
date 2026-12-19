@@ -1834,6 +1834,45 @@ function storedViewport(page) {
   return area && [area.centerX, area.centerY, area.scalingFactor].every(Number.isFinite) ? area : null;
 }
 
+// 大纲：outLineAttachment 是带 parentOutlineId 的扁平数组，indexId 只保证同级顺序。
+// 这里还原成父子树并按深度优先展开，输出 [{ title, level, pageIndex }]（pageIndex 为页序，找不到页时为 null）。
+function parseOutline(root, pageData) {
+  const items = Array.isArray(root?.outLineAttachment)
+    ? root.outLineAttachment.filter(item => item && typeof item === "object")
+    : [];
+  if (!items.length) return [];
+  const pageIndexOf = new Map();
+  for (let i = 0; i < pageData.length; i++) if (pageData[i]?.id) pageIndexOf.set(String(pageData[i].id), i);
+  const byId = new Map(), children = new Map();
+  for (const item of items) if (item.id) byId.set(String(item.id), item);
+  for (const item of items) {
+    const parentId = item.parentOutlineId == null ? "" : String(item.parentOutlineId);
+    const key = parentId && parentId !== String(item.id) && byId.has(parentId) ? parentId : "";
+    if (!children.has(key)) children.set(key, []);
+    children.get(key).push(item);
+  }
+  const order = item => (Number.isFinite(item.indexId) ? item.indexId : 0);
+  const outline = [], seen = new Set();
+  const walk = parent => {
+    const list = (children.get(parent) || []).slice().sort((a, b) => order(a) - order(b));
+    for (const item of list) {
+      const id = String(item.id ?? "");
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const title = typeof item.title === "string" ? item.title.trim() : "";
+      // 没有标题的条目多是书签锚点：本身不显示，但子条目照常展开
+      if (title) {
+        const page = pageIndexOf.get(String(item.notePageId ?? ""));
+        const level = Number.isFinite(item.level) ? Math.max(0, Math.min(7, item.level)) : 0;
+        outline.push({ title, level, pageIndex: page === undefined ? null : page });
+      }
+      walk(id);
+    }
+  };
+  walk("");
+  return outline;
+}
+
 /** Import a .hinote file without reading or changing the host page. */
 async function importNote(source, { name, pdfjs = globalThis.pdfjsLib, onProgress, layerName = defaultLayerName } = {}) {
   await progress(onProgress, "reading", 2);
@@ -1868,7 +1907,7 @@ async function importNote(source, { name, pdfjs = globalThis.pdfjsLib, onProgres
   if (blocks.length) {
     blocks.sort((a, b) => a.gridY - b.gridY || a.gridX - b.gridX);
     await progress(onProgress, "complete", 100);
-    return { ...note, kind: "infinite", blocks, thumbnailArea: pageData.map(storedViewport).find(Boolean) ?? null };
+    return { ...note, kind: "infinite", blocks, thumbnailArea: pageData.map(storedViewport).find(Boolean) ?? null, outline: [] };
   }
   if (!pageData.length) throw new HinoterError("NO_PAGES", "No supported pages or infinite-canvas blocks found in this .hinote file");
   const bkgMap = Object.create(null);
@@ -1895,7 +1934,7 @@ async function importNote(source, { name, pdfjs = globalThis.pdfjsLib, onProgres
     await Promise.allSettled([...tasks.values()].map(async task => task.destroy()));
   }
   await progress(onProgress, "complete", 100);
-  return { ...note, kind: "paged", pages };
+  return { ...note, kind: "paged", pages, outline: parseOutline(root, pageData) };
 }
 
 function canvasContext(canvas, willReadFrequently = false) {
