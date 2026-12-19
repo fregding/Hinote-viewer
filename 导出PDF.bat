@@ -1,7 +1,18 @@
 @echo off
-rem 把 .hinote 文件或文件夹拖到本文件上即可转成矢量 PDF；双击则弹出文件选择与选项窗口。
-setlocal
+chcp 65001 >nul
+cd /d "%~dp0"
 set "PYTHONPATH=%~dp0pdf;%PYTHONPATH%"
+where python >nul 2>nul
+if errorlevel 1 goto trypy
 python -m hinote2pdf --ask %*
-rem 拖放运行时保留窗口，方便查看结果
+goto done
+:trypy
+where py >nul 2>nul
+if errorlevel 1 goto nopy
+py -3 -m hinote2pdf --ask %*
+goto done
+:nopy
+echo 未找到 Python 3，请先安装后重试。
+pause
+:done
 if not "%~1"=="" pause

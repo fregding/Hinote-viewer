@@ -63,10 +63,11 @@ def main():
         )
     print("预览地址：%s" % url)
     print("关闭本窗口即停止服务。")
-    try:
-        webbrowser.open(url)
-    except Exception:
-        pass
+    if not os.environ.get("HINOTE_NO_BROWSER"):
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
