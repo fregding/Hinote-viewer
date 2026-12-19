@@ -16,7 +16,7 @@
 </script>
 <script src="./vendor/pdf.min.js"></script>
 <script>if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = "./vendor/pdf.worker.min.js";</script>
-<script src="./hinoter.js?v=20261219d"></script>
+<script src="./hinoter.js?v=20261219e"></script>
 <style>
   :root {
     color-scheme: light;
@@ -173,7 +173,14 @@
   .reader-body { display: flex; flex: 1; min-height: 0; --rail-default: 150px; --rail-min: 88px; --preview-ease: cubic-bezier(.18, .84, .26, 1); }
   #pageRail { width: clamp(var(--rail-min), var(--rail-width, var(--rail-default)), min(360px, 47vw)); flex: none; overflow: auto; overscroll-behavior: contain; padding: 10px; background: var(--card); animation: rail-in .25s var(--preview-ease); }
   #outlineRail { width: clamp(140px, 210px, 34vw); flex: none; overflow: auto; overscroll-behavior: contain; padding: 8px; background: var(--card); border-right: 1px solid var(--line); animation: rail-in .25s var(--preview-ease); }
-  .outline-link { display: block; width: 100%; padding: 5px 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink); font: inherit; font-size: 13px; line-height: 1.45; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+  .outline-row { display: flex; align-items: flex-start; gap: 1px; }
+  .outline-toggle { flex: none; display: grid; place-items: center; width: 18px; min-height: 28px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font: inherit; font-size: 0; cursor: pointer; }
+  .outline-toggle::before { content: ""; width: 0; height: 0; border-left: 5px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent; transform: rotate(90deg); transition: transform .15s ease; }
+  .outline-toggle[aria-expanded=false]::before { transform: rotate(0deg); }
+  .outline-toggle:hover { background: var(--bg); color: var(--accent); }
+  .outline-toggle.empty { visibility: hidden; cursor: default; }
+  .outline-toggle.empty::before { display: none; }
+  .outline-link { flex: 1 1 auto; min-width: 0; padding: 5px 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink); font: inherit; font-size: 13px; line-height: 1.45; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
   .outline-link:hover { background: var(--bg); color: var(--accent); }
   .outline-link[aria-current=true] { background: var(--accent-soft); color: var(--accent); border-color: var(--focus); font-weight: 600; }
   .outline-link.no-page { color: var(--muted); cursor: default; }
@@ -417,6 +424,7 @@ const viewerMessages = {
   readingTools: ["阅读工具","Reading tools"],
   thumbnails: ["缩略图","Thumbnails"],
   outline: ["大纲","Outline"],
+  toggleSection: ["折叠或展开 {title}","Collapse or expand {title}"],
   previousPage: ["上一页","Previous page"],
   nextPage: ["下一页","Next page"],
   goToPage: ["跳转页码","Go to page"],
@@ -559,7 +567,7 @@ if (systemTheme.addEventListener) {
 }
 
 let PAGES = [], ARCHIVE_NAME = "note", OUTLINE_MODE = "compact";
-let OUTLINE = [], outlineLinks = [];
+let OUTLINE = [], outlineRows = [];
 let readingPage = 0, papers = [], pageLinks = [], thumbs = [], observer, thumbObserver, programScrollTop;
 const pendingThumbs = new Set(), mountedThumbs = new Set();
 const mounted = new Set(), pending = new Set();
@@ -951,7 +959,7 @@ function renderReader() {
   observeThumbs();
 }
 
-function setReadingPage(i, force = false) {
+function setReadingPage(i, force = false, reveal = false) {
   pageLinks[readingPage]?.removeAttribute("aria-current");
   readingPage = i;
   const link = pageLinks[i];
@@ -964,41 +972,85 @@ function setReadingPage(i, force = false) {
   if (force || document.activeElement !== $("pageInput")) $("pageInput").value = i + 1;
   $("prevPage").disabled = i === 0;
   $("nextPage").disabled = i >= PAGES.length - 1;
-  syncOutlineActive(i);
+  syncOutlineActive(i, reveal);
 }
 
 function renderOutline() {
   const rail = $("outlineRail");
   rail.replaceChildren();
-  outlineLinks = [];
+  outlineRows = [];
   rail.hidden = true;
   $("btnOutline").setAttribute("aria-expanded", "false");
   $("btnOutline").hidden = !OUTLINE.length;
   if (!OUTLINE.length) return;
-  for (const item of OUTLINE) {
-    const link = document.createElement("button");
-    link.type = "button"; link.className = "outline-link";
-    link.style.paddingInlineStart = 8 + item.level * 14 + "px";
-    link.textContent = item.title;
-    if (item.pageIndex === null) link.classList.add("no-page");
-    else {
-      link.title = t("pageNumber", { page: item.pageIndex + 1 });
-      // 先收起面板再跳转：面板显隐会改变页面宽度，量位置前要让布局先稳定
-      link.onclick = () => { setOutlineOpen(false); jumpToPage(item.pageIndex); };
+  const walk = (items, depth, parent) => {
+    for (const item of items) {
+      const index = outlineRows.length;
+      const row = document.createElement("div"); row.className = "outline-row";
+      row.style.paddingInlineStart = depth * 14 + "px";
+      const kids = Array.isArray(item.children) ? item.children : [];
+      let toggle;
+      if (kids.length) {
+        toggle = document.createElement("button");
+        toggle.type = "button"; toggle.className = "outline-toggle";
+        toggle.setAttribute("aria-expanded", "true");
+        toggle.setAttribute("aria-label", t("toggleSection", { title: item.title }));
+        toggle.onclick = () => setOutlineCollapsed(index, !outlineRows[index].collapsed);
+      } else {
+        toggle = document.createElement("span");
+        toggle.className = "outline-toggle empty"; toggle.setAttribute("aria-hidden", "true");
+      }
+      const link = document.createElement("button");
+      link.type = "button"; link.className = "outline-link";
+      link.textContent = item.title;
+      if (item.pageIndex === null) link.classList.add("no-page");
+      else {
+        link.title = t("pageNumber", { page: item.pageIndex + 1 });
+        // 先收起面板再跳转：面板显隐会改变页面宽度，量位置前要让布局先稳定
+        link.onclick = () => { setOutlineOpen(false); jumpToPage(item.pageIndex); };
+      }
+      row.append(toggle, link); rail.append(row);
+      outlineRows.push({ row, link, toggle, depth, parent, pageIndex: item.pageIndex, collapsed: false });
+      walk(kids, depth + 1, index);
     }
-    rail.append(link);
-    outlineLinks.push({ link, pageIndex: item.pageIndex });
-  }
+  };
+  walk(OUTLINE, 0, -1);
+  refreshOutlineVisibility();
   syncOutlineActive(readingPage);
 }
 
+function setOutlineCollapsed(index, collapsed) {
+  const node = outlineRows[index];
+  if (!node) return;
+  node.collapsed = collapsed;
+  node.toggle.setAttribute("aria-expanded", String(!collapsed));
+  refreshOutlineVisibility();
+}
+
+// 逐行判断祖先链里有没有折叠的节点
+function refreshOutlineVisibility() {
+  for (const node of outlineRows) {
+    let hidden = false;
+    for (let p = node.parent; p >= 0; p = outlineRows[p].parent) {
+      if (outlineRows[p].collapsed) { hidden = true; break; }
+    }
+    node.row.hidden = hidden;
+  }
+}
+
 // 高亮当前页所在的小节：取最后一条「页码不晚于当前页」的条目
-function syncOutlineActive(i) {
+function syncOutlineActive(i, reveal = false) {
   let active = -1;
-  for (const [index, item] of outlineLinks.entries()) if (item.pageIndex !== null && item.pageIndex <= i) active = index;
-  for (const [index, item] of outlineLinks.entries()) {
-    if (index === active) item.link.setAttribute("aria-current", "true");
-    else item.link.removeAttribute("aria-current");
+  for (const [index, node] of outlineRows.entries()) if (node.pageIndex !== null && node.pageIndex <= i) active = index;
+  for (const [index, node] of outlineRows.entries()) {
+    if (index === active) node.link.setAttribute("aria-current", "true");
+    else node.link.removeAttribute("aria-current");
+  }
+  // 只有在显式跳页或重新打开面板时才展开折叠的父节点，避免滚动翻页把用户手动折叠的层级冲掉
+  if (reveal && active >= 0 && !$("outlineRail").hidden) {
+    for (let p = outlineRows[active].parent; p >= 0; p = outlineRows[p].parent) {
+      if (outlineRows[p].collapsed) setOutlineCollapsed(p, false);
+    }
   }
 }
 
@@ -1013,7 +1065,7 @@ function setOutlineOpen(open) {
     readerScroll.scrollTop += paper.getBoundingClientRect().top - offset;
     programScrollTop = readerScroll.scrollTop;
   }
-  if (open) syncOutlineActive(readingPage);
+  if (open) syncOutlineActive(readingPage, true);
 }
 
 function visiblePageIndex() {
@@ -1032,7 +1084,7 @@ function jumpToPage(i, hitId = null, smooth = true) {
   if (!papers[i]) return;
   mountPage(i);
   const samePage = i === readingPage;
-  setReadingPage(i, true);
+  setReadingPage(i, true, true);
   const target = hitId === null ? null : papers[i].querySelector('[data-hit="' + hitId + '"]');
   const frame = readerScroll.getBoundingClientRect();
   const rect = (target || papers[i]).getBoundingClientRect();

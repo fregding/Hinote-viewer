@@ -1835,7 +1835,7 @@ function storedViewport(page) {
 }
 
 // 大纲：outLineAttachment 是带 parentOutlineId 的扁平数组，indexId 只保证同级顺序。
-// 这里还原成父子树并按深度优先展开，输出 [{ title, level, pageIndex }]（pageIndex 为页序，找不到页时为 null）。
+// 这里还原成父子树，输出 [{ title, level, pageIndex, children? }]（pageIndex 为页序，找不到页时为 null）。
 function parseOutline(root, pageData) {
   const items = Array.isArray(root?.outLineAttachment)
     ? root.outLineAttachment.filter(item => item && typeof item === "object")
@@ -1852,25 +1852,27 @@ function parseOutline(root, pageData) {
     children.get(key).push(item);
   }
   const order = item => (Number.isFinite(item.indexId) ? item.indexId : 0);
-  const outline = [], seen = new Set();
-  const walk = parent => {
+  const seen = new Set();
+  const build = parent => {
+    const nodes = [];
     const list = (children.get(parent) || []).slice().sort((a, b) => order(a) - order(b));
     for (const item of list) {
       const id = String(item.id ?? "");
       if (!id || seen.has(id)) continue;
       seen.add(id);
+      const kids = build(id);
       const title = typeof item.title === "string" ? item.title.trim() : "";
-      // 没有标题的条目多是书签锚点：本身不显示，但子条目照常展开
-      if (title) {
-        const page = pageIndexOf.get(String(item.notePageId ?? ""));
-        const level = Number.isFinite(item.level) ? Math.max(0, Math.min(7, item.level)) : 0;
-        outline.push({ title, level, pageIndex: page === undefined ? null : page });
-      }
-      walk(id);
+      // 没有标题的条目多是书签锚点：自己不显示，子条目提升到当前层
+      if (!title) { nodes.push(...kids); continue; }
+      const page = pageIndexOf.get(String(item.notePageId ?? ""));
+      const level = Number.isFinite(item.level) ? Math.max(0, Math.min(7, item.level)) : 0;
+      const node = { title, level, pageIndex: page === undefined ? null : page };
+      if (kids.length) node.children = kids;
+      nodes.push(node);
     }
+    return nodes;
   };
-  walk("");
-  return outline;
+  return build("");
 }
 
 /** Import a .hinote file without reading or changing the host page. */
