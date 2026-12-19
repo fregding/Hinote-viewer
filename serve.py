@@ -39,6 +39,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
+    def end_headers(self):
+        # 调试期间必须禁用缓存：否则浏览器会一直用旧的 hinoter.js，看不到任何修复。
+        self.send_header("Cache-Control", "no-store, max-age=0")
+        super().end_headers()
+
     def log_message(self, *args):
         pass
 

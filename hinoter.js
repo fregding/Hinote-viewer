@@ -130,7 +130,8 @@ async function readJhinote(entry, budget) {
 }
 
 /* ---------- PENCILENGINE 解析 ---------- */
-const PEN_TYPES = [1, 2, 3, 5];
+// 4 = 马克笔：与荧光笔（5）同样是固定宽度的半透明笔，缺了它整条高亮会被丢弃。
+const PEN_TYPES = [1, 2, 3, 4, 5];
 const validStrokeWidth = v => Number.isFinite(v) && v > 0 && v <= 100;
 
 // 16 字节原始图层 UUID -> 32 位小写十六进制（无连字符）。
@@ -248,7 +249,7 @@ function parsePencilEngine(bytes, tapes) {
   const strokes = [];
   for (const cand of cands) {
     const { off, points, pressures } = cand;
-    let baseWidth, penType, softness, colorValue, comps, rgbOrder, layer;
+    let baseWidth, penType, softness, strokeOpacity, colorValue, comps, layer;
     const so = off - layout.distance;
     if (layout.layer) {
       if (so < 16) continue;
@@ -257,12 +258,12 @@ function parsePencilEngine(bytes, tapes) {
       // 新版格式没有 60 字节尾随风格，噪声候选只能用笔型 + 笔宽过滤
       if (!PEN_TYPES.includes(penType) || !validStrokeWidth(baseWidth)) continue;
       softness = f32(so + 20);
+      strokeOpacity = f32(so + 24);
       colorValue = u32(so + 4);
       comps = [f32(so + 8), f32(so + 12), f32(so + 16)];
       // 1.0.6/1.0.7 的浮点分量都按 BGR 存放。彩色样本
       // 多图层测试_202610012341_5867.hinote 里最上面的「红」字存的是
       // (0.149, 0.251, 0.910)，按 BGR 读才是红色，按 RGB 读会变成蓝色。
-      rgbOrder = false;
       layer = layerIdFromBytes(bytes, so - 16);
     } else {
       baseWidth = f32(so + 40);
@@ -270,24 +271,27 @@ function parsePencilEngine(bytes, tapes) {
       penType = u32(so + 12);
       if (!PEN_TYPES.includes(penType)) continue;
       softness = f32(so + 32);
+      strokeOpacity = f32(so + 36);
       colorValue = u32(so + 8);
       comps = [f32(so + 20), f32(so + 24), f32(so + 28)];
-      // 颜色浮点分量顺序随版本不同：新版标志为 0x01000000/0x01010000 时
-      // 普通笔/铅笔/毛笔按 RGB 存储；旧版按 BGR 存储（红蓝互换）。
-      const flag = u32(so + 4);
-      rgbOrder = flag === 0x01000000 || flag === 0x01010000;
       layer = "0";                            // 旧版无图层信息，全部归默认图层
     }
 
-    // 笔迹透明度取存储的每印章 alpha（c3）：荧光笔/马克笔靠它变淡，
-    // 不能按笔型写死 1.0，否则荧光笔会变成实心色块。
+    // 描边透明度：
+    // 普通笔/铅笔取每印章 alpha（c3），铅笔靠它按压感变淡；
+    // 马克笔（4）/荧光笔（5）在设备端是上千个印章大量重叠叠加，最终浓度
+    // 收敛到笔画自身的 opacity（样本里 c3=0.108、opacity=0.682，
+    // 只按 c3 画出来几乎看不见），所以这两类直接用 opacity。
     const stampAlpha = Number.isFinite(softness) && softness > 0 && softness <= 1 ? softness : 1.0;
+    const solid = Number.isFinite(strokeOpacity) && strokeOpacity > 0 && strokeOpacity <= 1 ? strokeOpacity : 1.0;
     const compsValid = comps.every(c => Number.isFinite(c) && 0 <= c && c <= 1) && comps.some(c => c > 0);
-    let color, opacity = stampAlpha;
+    let opacity = (penType === 4 || penType === 5) ? solid : stampAlpha;
+    let color;
     if (compsValid) {
-      // 浮点分量按 B,G,R 存放（与设备端及官方 PDF 转换器一致），翻转后才是 RGB
-      const ordered = (penType === 5 || !rgbOrder) ? [...comps].reverse() : comps;
-      color = ordered.map(c => Math.round(c * 255));
+      // 浮点分量一律按 B,G,R 存放（与设备端和官方转换器 pencilengine.py 一致），
+      // 翻转后才是 RGB。曾按写入的 flag 猜测新版本是 RGB，结果马克笔的
+      // 淡黄 (0.988,1.0,0.49) 被读成青色，故不再依赖 flag。
+      color = [...comps].reverse().map(c => Math.round(c * 255));
     } else if (colorValue !== 0 && colorValue !== 0xFFFFFFFF) {
       color = [(colorValue >> 16) & 0xFF, (colorValue >> 8) & 0xFF, colorValue & 0xFF];
     } else { color = [0, 0, 0]; }

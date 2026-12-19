@@ -29,9 +29,18 @@ import os
 import struct
 from dataclasses import dataclass
 
-from pypdf import PdfReader, PdfWriter
-from pypdf.generic import (ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject,
-                           FloatObject, NameObject, NumberObject, TextStringObject)
+try:
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import (ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject,
+                               FloatObject, NameObject, NumberObject, TextStringObject)
+except ModuleNotFoundError as exc:      # 报错要能直接照着修，而不是甩一段 traceback
+    raise SystemExit(
+        "缺少依赖 pypdf（%s）。\n请先安装再重试：\n"
+        "    python -m pip install -r \"%s\"\n"
+        "或直接双击工程根目录的 export-pdf.bat，它会自动安装依赖。"
+        % (exc.name, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                  "requirements.txt"))
+    ) from exc
 
 from . import brushes, pencilengine
 
