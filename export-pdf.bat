@@ -2,30 +2,49 @@
 setlocal
 cd /d "%~dp0"
 set "PYTHONPATH=%~dp0pdf;%PYTHONPATH%"
-rem Drag a .hinote (or a folder) onto this file to convert it.
-rem Double-click without an argument to pick files and choose options.
-if not "%~1"=="" goto convert
+set "PY="
+
+rem Pick a Python that already has pypdf (the only hard dependency).
+call :probe python
+if not defined PY call :probe py -3
+if not defined PY goto install
+goto run
+
+:probe
+%1 %2 -c "import pypdf" >nul 2>nul
+if errorlevel 1 goto :eof
+set "PY=%1 %2"
+goto :eof
+
+:install
+echo The converter needs pypdf. Installing: pip install -r pdf\requirements.txt
 where python >nul 2>nul
-if errorlevel 1 goto trypy
-python -m hinote2pdf --ask
-goto hold
-:trypy
+if errorlevel 1 goto trypy_install
+python -m pip install -r "%~dp0pdf\requirements.txt"
+goto recheck
+:trypy_install
 where py >nul 2>nul
 if errorlevel 1 goto nopy
-py -3 -m hinote2pdf --ask
+py -3 -m pip install -r "%~dp0pdf\requirements.txt"
+:recheck
+call :probe python
+if not defined PY call :probe py -3
+if not defined PY goto failed
+
+:run
+if "%~1"=="" goto pick
+%PY% -m hinote2pdf %*
 goto hold
-:convert
-where python >nul 2>nul
-if errorlevel 1 goto trypy_conv
-python -m hinote2pdf %*
+:pick
+%PY% -m hinote2pdf --ask
 goto hold
-:trypy_conv
-where py >nul 2>nul
-if errorlevel 1 goto nopy
-py -3 -m hinote2pdf %*
-goto hold
+
 :nopy
-echo Python 3 not found. Install Python 3, then run: pip install -r pdf\requirements.txt
+echo Python 3 not found. Install Python 3 from python.org, then run this again.
+goto hold
+:failed
+echo Could not install pypdf. Run manually:
+echo   python -m pip install -r pdf\requirements.txt
 :hold
 echo.
 pause
